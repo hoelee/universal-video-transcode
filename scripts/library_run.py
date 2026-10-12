@@ -1245,6 +1245,9 @@ def main():
     ap.add_argument("--crf", type=int, default=CRF_X265, help="x265 tier quality (measured default 24)")
     ap.add_argument("--x265-preset", default=X265_PRESET)
     ap.add_argument("--pools", type=int, default=X265_POOLS, help="x265 threads (match the affinity mask)")
+    ap.add_argument("--lock-tag", default="",
+                    help="lock name suffix (run-<tag>.lock) so a second worker of the SAME tier can "
+                         "encode concurrently on its own core set; empty = use the tier name")
     ap.add_argument("--affinity-mask", default="0x%X" % E_CORE_MASK,
                     help="hex CPU mask for the x265 tier (default = the E-core mask); the mask is "
                          "inherited by the ffmpeg children and must agree with --pools")
@@ -1317,7 +1320,12 @@ def main():
     # One lock PER TIER, not one global lock: the copy tier uses no encoder, the x265 tier is CPU
     # and the nvenc tier is the GPU ASIC, so they are safe to run side by side whereas two runs of
     # the same tier would race on dst and starve a shared unit.
-    lockf = os.path.join(WORK, "run-%s.lock" % (args.tier or ("single" if args.path else "all")))
+    # `--lock-tag` lets a SECOND worker of the same tier take its own lock: the lock exists to stop two
+    # encoders racing on the same unit/output, and the control plane splits the cores explicitly
+    # (measured 2026-10-12: two 720p x265 processes with 10 threads on disjoint core sets = +48%
+    # aggregate throughput over one process with 22 threads, because x265 caps at wpp(12 rows)).
+    lockf = os.path.join(WORK, "run-%s.lock" % (args.lock_tag or args.tier
+                                                or ("single" if args.path else "all")))
     log("=== %d file(s)  tier=%s cq=%d crf=%d audio=%s decode_check=%s lock=%s" %
         (len(files), args.tier or "auto", args.cq, args.crf, args.audio or "source-matched",
          DECODE_CHECK, os.path.basename(lockf)))

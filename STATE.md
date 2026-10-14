@@ -2,6 +2,35 @@
 
 给下一个会话的交接。**权威运行器：`scripts/library_run.py`**（不要再恢复旧的 `hevc_lib.py`）。
 
+## 2026-10-14：tier `qsv` —— 路径做出来，质量数字留给硬件（Batch 4b-1）
+
+**改了什么**：新增**第四个 tier `qsv`**（自己的锁 `run-qsv.lock` —— 两个不同的 ASIC 不该共用一把硬件规则锁）、
+参数 `--qsv-quality` / `--qsv-preset`、以及「后端根本没起来」这类失败的可读分类。
+
+| 位置 | 内容 |
+|---|---|
+| `encode()` | qsv 分支：`-c:v hevc_qsv -preset <本 build 的整数 7..1> -global_quality <q>`；**`-pix_fmt nv12`**（不是 x265 的 `yuv420p`）；**不加 `-maxrate`** |
+| `QSV_PRESET_ENUM` | 三个 tier 都收**同一个词**（veryfast…veryslow），**引擎翻译**成整数 7..1（本机 `-h encoder=hevc_qsv` 实测） |
+| `qsv_preset_value()` | 纯函数，名字/数字都收，非法值 `ValueError`（带可选值清单） |
+| `BACKEND_INIT_PATTERNS` / `backend_failure()` | ffmpeg 非 0 退出时先看**是不是初始化失败**（qsv: `MFX session`；nvenc: `nvcuda`/`No capable devices`；amf: `amfrt64.dll`）→ 状态写成 `FAIL backend qsv unavailable: …`，**不是** `FAIL ffmpeg rc=`、**不是** `FAIL quality` |
+| `main()` 守卫 | `--tier/--force-tier qsv` 而缺 `--qsv-quality`/`--qsv-preset` → **在任何运行准备之前**退出非 0：「no default exists: neither has been measured on Intel hardware」 |
+| 自报能力 | `CAPABILITIES_VERSION` **1→2**（形状变了：tiers 多一个、knobs/defaults 多两项）、`__version__ 1.0.0→1.1.0`；`quality_knobs` 的取值改为从 `QUALITY_KNOB_OPTIONS` 派生（5a 那轮键名是手写的，正好漏掉了 `qsv_preset`） |
+
+**两条不能忘的规矩**：
+1. **没有测过的数字不进命令**。两个旋钮**故意没有默认值**，`--capabilities` 里也如实报 `null` —— 本机没有 Intel iGPU
+   （自检 `no-device`），任何写死的 global_quality / preset 都是编的。4b-2 有硬件时再填。
+2. **QSV 不吃 `-maxrate`**：`-global_quality` 是 ICQ 模式，MaxKbps 到底认不认得取决于驱动的 MFX 版本 —— 这台机器上
+   答不了这个问题（4b-2 要量的第一件事）。**闸门没松**：编码后的「输出视频码率不得超源」断言对每个 tier 都还在，
+   只是 QSV 会在编码后拒，而不是编到一半被掐。
+
+**向后兼容**：纯加法。x265 / nvenc / copy 的命令行**逐字未变**（`scripts/test_qsv_tier.py` 里把它们整条 argv 断言了一遍，
+就是这个用途）。回滚 = 控制面把 `implemented` 改回 `False`（引擎这条分支留着也无害）。
+
+**验收（本机真跑）**：`python scripts/test_qsv_tier.py` **25/25 PASS**（preset 翻译、qsv 命令构造、无 `-crf`、`nv12`、
+x265/nvenc 命令逐字回归、初始化失败分类、无旋钮时的拒绝且**不创建任何东西**）；`scripts/test_capabilities.py`
+**42/42 PASS**（新增「qsv 不得有编出来的默认值」「两个旋钮都要出现在自报里」）。控制面侧的验收在其对等文档。
+
+
 ## 2026-10-14：`--capabilities` —— 引擎自报能力（Batch 5a）
 
 **改了什么**：`library_run.py` 新增 `--capabilities`（人读）与 `--capabilities --json`（机器读，**一行 ASCII

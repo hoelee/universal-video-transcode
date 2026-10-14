@@ -73,11 +73,24 @@ check("contract_is_an_int", isinstance(cap.get("contract"), int) and cap["contra
 check("flags_key_set", set(cap.get("flags") or {}) == {"work_dir", "stage_dir", "dest", "keep_source",
                                                        "lock_tag"}, sorted(cap.get("flags") or {}))
 check("quality_knobs_key_set", set(cap.get("quality_knobs") or {}) == {"crf", "cq", "qsv_quality",
-                                                                      "x265_preset", "nvenc_preset"},
+                                                                      "qsv_preset", "x265_preset",
+                                                                      "nvenc_preset"},
       sorted(cap.get("quality_knobs") or {}))
 check("defaults_key_set", set(cap.get("defaults") or {}) == {"work", "root", "crf", "cq", "x265_preset",
-                                                             "nvenc_preset"},
+                                                             "nvenc_preset", "qsv_quality",
+                                                             "qsv_preset"},
       sorted(cap.get("defaults") or {}))
+# Batch 4b-1: the QSV knobs must have NO default. `null` is the report SAYING "the caller has to supply
+# a measured number" - a value here would be an invented gear, which this repo does not encode with.
+check("qsv_reports_no_invented_default",
+      (cap.get("defaults") or {}).get("qsv_quality") is None
+      and (cap.get("defaults") or {}).get("qsv_preset") is None,
+      "%s / %s" % ((cap.get("defaults") or {}).get("qsv_quality"),
+                   (cap.get("defaults") or {}).get("qsv_preset")))
+check("qsv_knobs_are_advertised",
+      (cap.get("quality_knobs") or {}).get("qsv_quality") == "--qsv-quality"
+      and (cap.get("quality_knobs") or {}).get("qsv_preset") == "--qsv-preset",
+      (cap.get("quality_knobs") or {}))
 check("locks_key_set", set(cap.get("locks") or {}) == {"template", "tags"},
       sorted(cap.get("locks") or {}))
 

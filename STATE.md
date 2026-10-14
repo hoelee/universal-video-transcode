@@ -2,6 +2,33 @@
 
 给下一个会话的交接。**权威运行器：`scripts/library_run.py`**（不要再恢复旧的 `hevc_lib.py`）。
 
+## 2026-10-14：`--capabilities` —— 引擎自报能力（Batch 5a）
+
+**改了什么**：`library_run.py` 新增 `--capabilities`（人读）与 `--capabilities --json`（机器读，**一行 ASCII
+JSON**）：`entry / version / contract / tiers / flags{work_dir,stage_dir,dest,keep_source,lock_tag} /
+quality_knobs{crf,cq,qsv_quality,x265_preset,nvenc_preset} / defaults{work,root,crf,cq,x265_preset,nvenc_preset}
+/ locks{template,tags}`。
+
+**为什么**：控制面**驱动**这个引擎却**不能 import 它**（要 ffmpeg、要自己的 policy 文件），过去只能猜 ——
+用正则读本文件的 `ROOT`/`WORK`、用 `"--work-dir" in src` 判参数。猜错**不报错**：常量改名、路径搬家、参数
+删掉，对面只是安静地走错分支（Batch 3a 的 `gate_policy.json` 读空目录就是这类）。自报把「猜」换成「问」。
+
+**两条保持诚实的规矩**（改这个函数时别破坏）：
+1. 每个字段都从**真的 argparse parser** 与**真的常量**里读出来 —— 不是手写副本。为此把 `main()` 里的
+   parser 挪进 `build_parser()`；`tiers` 取自 `--tier` 的 choices，`defaults.crf/cq` 取自 parser 的 default，
+   `locks.template` 取自 `main()` 真正用的 `LOCK_TEMPLATE`（本轮新提的常量，两处共用）。加/删一个参数，
+   自报跟着变。
+2. `--capabilities` 在**任何运行准备之前**返回：不做 stage 清道夫、不 mkdir、不加锁、不写台账 ——
+   「问一句」必须零成本零副作用（`--work-dir` 也不会移动报告里的默认值）。
+
+**向后兼容**：纯加法。不带该参数时引擎行为一字未差（同一份源做的 `--dry-run` 输出逐字相同，见本轮验收）。
+`version` 是给人和台账看的构建号，`contract`（当前 **1**）是给程序的形状号 —— **形状或含义变了才 +1**。
+
+**验收**（本机真跑）：`python scripts/test_capabilities.py` **38/38 PASS**（含「自报为真的参数必须真被 argparse
+接受」「`--tier` choices 与 `--help` 一致」「defaults 等于模块常量」「问一句不留任何文件」）；既有
+`test_policy_merge.py` / `test_stage_cleanup.py` 仍为 0。控制面侧见其对等文档。
+
+
 ## 2026-10-13：`--work-dir` —— 工作根可以指定了（Batch 3a）
 
 **改了什么**：`WORK`（默认 `C:\AI\transcode-run`）从「唯一真相」退化成**默认值**。`main()` 解析完 argv 后，

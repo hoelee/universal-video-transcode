@@ -79,7 +79,7 @@ quality_knobs{crf,cq,qsv_quality,x265_preset,nvenc_preset} / defaults{work,root,
 ## 2026-10-11：画质策略落地（闸门对齐 / 门槛 / VMAF）—— 先读这一节
 
 **结论：闸门以前把帧配错了对**，靠它判死过 14 个健康编码（9.6 h 里烧掉 12.4 h lane 时间、13 项被 park）。
-完整细节、验收数字与决策台账（D-01…D-06）在队列仓 `docs/QUALITY-POLICY-PLAN.md`；本节只记引擎侧改了什么、怎么复现。
+完整细节、验收数字与决策台账（D-01…D-06）在队列仓 `docs/archive/QUALITY-POLICY-PLAN.md`；本节只记引擎侧改了什么、怎么复现。
 
 **改了什么**（`scripts/library_run.py`，commit `7d16fed`）
 

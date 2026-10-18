@@ -1107,9 +1107,70 @@ def qsv_preset_value(name):
     return v
 
 
+def color_metadata_args(info, tier):
+    """Detect 10-bit and build accurate color space / VUI parameters for photography / master preservation."""
+    pix = (info.get("pix") or "").lower()
+    bits = info.get("bits") or 0
+    is_10bit = "10" in pix or bits == 10
+
+    if is_10bit:
+        profile = "main10"
+        target_pix = "p010le" if tier in ("qsv", "nvenc") else "yuv420p10le"
+    else:
+        profile = "main"
+        target_pix = QSV_PIX_FMT if tier == "qsv" else "yuv420p"
+
+    c_prim = (info.get("color_primaries") or "").lower()
+    c_trc = (info.get("color_trc") or "").lower()
+    c_space = (info.get("color_space") or "").lower()
+    c_range = (info.get("color_range") or "").lower()
+
+    w = int(info.get("w") or 0)
+    h = int(info.get("h") or 0)
+
+    # Standard Rec.709 fallback for HD/FHD/4K if unspecified
+    if not c_prim or c_prim in ("unknown", "reserved", "unspecified"):
+        if w >= 1280 or h >= 720:
+            c_prim = "bt709"
+    if not c_trc or c_trc in ("unknown", "reserved", "unspecified"):
+        if w >= 1280 or h >= 720:
+            c_trc = "bt709"
+    if not c_space or c_space in ("unknown", "reserved", "unspecified"):
+        if w >= 1280 or h >= 720:
+            c_space = "bt709"
+    if not c_range or c_range in ("unknown", "unspecified"):
+        if w >= 1280 or h >= 720:
+            c_range = "tv"
+
+    args = [
+        "-profile:v", profile,
+        "-pix_fmt", target_pix,
+        "-tag:v", "hvc1",
+        "-fps_mode", "cfr"
+    ]
+
+    vui_items = []
+    if c_prim and c_prim not in ("unknown", "unspecified", "reserved"):
+        args.extend(["-color_primaries", c_prim])
+        vui_items.append("colorprim=%s" % c_prim)
+    if c_trc and c_trc not in ("unknown", "unspecified", "reserved"):
+        args.extend(["-color_trc", c_trc])
+        vui_items.append("transfer=%s" % c_trc)
+    if c_space and c_space not in ("unknown", "unspecified", "reserved"):
+        args.extend(["-colorspace", c_space])
+        vui_items.append("colormatrix=%s" % c_space)
+    if c_range and c_range not in ("unknown", "unspecified"):
+        args.extend(["-color_range", c_range])
+        x265_range = "full" if c_range == "pc" else "limited"
+        vui_items.append("range=%s" % x265_range)
+
+    return args, ":".join(vui_items), is_10bit
+
+
 def encode(src_local, dst_local, info, args, tier, vbps, q_off=0):
     cmd = [FFMPEG, "-y", "-hide_banner", "-loglevel", "warning", "-stats",
            "-i", src_local, "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "0"]
+    color_args, x265_vui, is_10bit = color_metadata_args(info, tier)
     if tier == "copy":
         # Nothing to win: the video is copied bit-for-bit, which is the strongest possible
         # answer to "same picture quality" and the smallest file that still plays everywhere.
@@ -1129,8 +1190,11 @@ def encode(src_local, dst_local, info, args, tier, vbps, q_off=0):
         cmd += ["-c:v", "hevc_qsv", "-preset", str(qsv_preset_value(args.qsv_preset)),
                 "-global_quality", str(max(1, int(args.qsv_quality) - q_off))]
     else:
+        x265_params = "pools=%d" % args.pools
+        if x265_vui:
+            x265_params += ":" + x265_vui
         cmd += ["-c:v", "libx265", "-preset", args.x265_preset, "-crf", str(max(1, args.crf - q_off)),
-                "-x265-params", "pools=%d" % args.pools]
+                "-x265-params", x265_params]
     if tier not in ("copy", "qsv") and vbps > 0:
         # Hard ceiling at the source's own video bitrate: the output physically cannot grow.
         # QSV is excluded because whether MaxKbps binds in its ICQ mode (`-global_quality`) depends on
@@ -1140,8 +1204,7 @@ def encode(src_local, dst_local, info, args, tier, vbps, q_off=0):
         # of being capped during it.
         cmd += ["-maxrate", str(int(vbps * SIZE_CEIL)), "-bufsize", str(int(vbps * SIZE_CEIL * 2.5))]
     if tier != "copy":
-        cmd += ["-profile:v", "main", "-pix_fmt", QSV_PIX_FMT if tier == "qsv" else "yuv420p",
-                "-tag:v", "hvc1", "-fps_mode", "cfr"]
+        cmd += color_args
     if info["acodec"] in ("aac", "mp4a", ""):
         cmd += ["-c:a", "copy"]
     else:

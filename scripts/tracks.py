@@ -43,8 +43,16 @@ import json
 import os
 import subprocess
 
-FFMPEG = "ffmpeg"
-FFPROBE = "ffprobe"
+# The supervisor hands every engine child its OWN resolved ffmpeg/ffprobe
+# (`rt.config.engine_child_env` → TRANSCODE_FFMPEG/TRANSCODE_FFPROBE, mirroring
+# `transcode.py:36-37`). Honour them here as well: this module used to call the bare
+# names, which only worked because this host happens to have ffmpeg on PATH.
+# Measured 2026-10-24: the packaged app ships ffmpeg inside its own tree and the
+# bundle acceptance strips PATH on purpose ("so only the bundle could have served
+# it") - `probe()` then died with `FileNotFoundError [WinError 2]` 2 s into the item
+# and the queue filed it as a quality refusal.
+FFMPEG = os.environ.get("TRANSCODE_FFMPEG") or os.environ.get("RT_FFMPEG") or "ffmpeg"
+FFPROBE = os.environ.get("TRANSCODE_FFPROBE") or os.environ.get("RT_FFPROBE") or "ffprobe"
 
 # ---- codec taxonomy -------------------------------------------------------------------
 # Text subtitles: transcodable to mov_text (lossy) or copyable into matroska.

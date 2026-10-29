@@ -252,6 +252,10 @@ def plan(js, container="mp4", policy=None):
         "audio": audio,
         "subtitles": subtitle,
         "subs_skipped": skipped,
+        # 2026-10-30（顾问 Q-07 Option B）：位图字幕（PGS/VOBSUB）在 MP4 下**不是"取舍"而是"内容损失"**
+        # —— 以前只记一条 NOTE 就继续，装好之后源档被删，字幕永久消失且没人知道。
+        # 这里把"需要业主决定"的那几条单独挑出来，让调用方可以拦下这一项而不是默默丢掉。
+        "subs_needs_decision": [s for s in skipped if s["src_codec"] in BITMAP_SUB],
         "attachments": [{"src_index": a.get("index"),
                          "filename": (a.get("tags") or {}).get("filename"),
                          "mimetype": (a.get("tags") or {}).get("mimetype")}
@@ -299,6 +303,16 @@ def ffmpeg_args(plan_):
             args += ["-metadata:s:%s:%d" % (kind, n), "title=%s" % e["title"]]
             if p["container"] == "mp4":
                 args += ["-metadata:s:%s:%d" % (kind, n), "handler_name=%s" % e["title"]]
+    # 2026-10-30（顾问 Q-09）：`default` / `forced` 以前**只读进来、从不写回去**：
+    # 多音轨素材输出后播放器只能按顺序取第 0 条，"强制字幕"也退化成普通轨。
+    # 显式回写（没有标记的就写 `0`，否则 muxer 会自己挑一条标成 default）。
+    # NB verify() 只做宽松断言，不因 disposition 差异判 FAIL —— 不同 FFmpeg 版本的 MP4
+    # muxer 对默认轨/forced 的处理并不一致，拿它当硬门禁会造出永远修不好的失败。
+    for n, a in enumerate(p["audio"]):
+        args += ["-disposition:a:%d" % n, "default" if a.get("default") else "0"]
+    for n, s in enumerate(p["subtitles"]):
+        disp = [w for w, on in (("default", s.get("default")), ("forced", s.get("forced"))) if on]
+        args += ["-disposition:s:%d" % n, "+".join(disp) if disp else "0"]
     return args
 
 

@@ -67,6 +67,64 @@ def _fps(v):
         return 0.0
 
 
+# ---- HDR / Dolby Vision, read from the probe's side data ------------------------------------
+# 2026-10-30（顾问 Q-06）：这两组元数据以前**完全没有读**。后果分两头：
+#   * Dolby Vision Profile 5 用的是专有 IPT-PQ-C2 色彩空间，libx265 不看 RPU，裸编出来会严重偏绿/偏紫，
+#     而安装成功后会删掉源档 —— 不可逆；
+#   * HDR10 丢了 Mastering display / MaxCLL，电视只能猜着 tone map，观感偏暗或高光溢出。
+# 探针已经带着 -show_streams 的 side_data_list 回来，读它不需要额外开进程。
+
+
+def _rat(v, scale):
+    """'34000/50000' -> 34000 (scaled to 50000ths), or None."""
+    try:
+        n, d = str(v).split("/")
+        return int(round(float(n) / float(d) * scale))
+    except Exception:
+        return None
+
+
+def _dv_profile(v):
+    """'05' / '08' style Dolby Vision profile, or '' when the stream is not DV."""
+    tag = (v.get("codec_tag_string") or "").lower()
+    for sd in (v.get("side_data_list") or []):
+        if "dovi" in (sd.get("side_data_type") or "").lower() or "dolby vision" in (sd.get("side_data_type") or "").lower():
+            p = sd.get("dv_profile")
+            return ("%02d" % int(p)) if p is not None else "?"
+    if tag in ("dvh1", "dvhe"):
+        return "?"
+    return ""
+
+
+def _master_display(v):
+    """x265 `master-display=` string from the probe's mastering-display side data, or ''."""
+    for sd in (v.get("side_data_list") or []):
+        if "mastering display" not in (sd.get("side_data_type") or "").lower():
+            continue
+        gx, gy = _rat(sd.get("green_x"), 50000), _rat(sd.get("green_y"), 50000)
+        bx, by = _rat(sd.get("blue_x"), 50000), _rat(sd.get("blue_y"), 50000)
+        rx, ry = _rat(sd.get("red_x"), 50000), _rat(sd.get("red_y"), 50000)
+        wx, wy = _rat(sd.get("white_point_x"), 50000), _rat(sd.get("white_point_y"), 50000)
+        lmax, lmin = _rat(sd.get("max_luminance"), 10000), _rat(sd.get("min_luminance"), 10000)
+        if None in (gx, gy, bx, by, rx, ry, wx, wy, lmax, lmin):
+            return ""
+        return ("G(%d,%d)B(%d,%d)R(%d,%d)WP(%d,%d)L(%d,%d)"
+                % (gx, gy, bx, by, rx, ry, wx, wy, lmax, lmin))
+    return ""
+
+
+def _content_light(v):
+    """`max-cll=a,b` from the content-light-level side data, or ''."""
+    for sd in (v.get("side_data_list") or []):
+        if "content light" not in (sd.get("side_data_type") or "").lower():
+            continue
+        a, b = sd.get("max_content"), sd.get("max_average")
+        if a is None or b is None:
+            return ""
+        return "%d,%d" % (int(a), int(b))
+    return ""
+
+
 def probe(path):
     r = run([FFPROBE, "-v", "error", "-print_format", "json",
              "-show_streams", "-show_format", path], timeout=120)
@@ -95,6 +153,10 @@ def probe(path):
         "fmt": (j.get("format", {}).get("format_name") or "").lower(),
         "rfps": _fps(v.get("r_frame_rate")), "afps": _fps(v.get("avg_frame_rate")),
         "hbf": int(v.get("has_b_frames") or 0),
+        # HDR / DV（2026-10-30）：'' 表示没有。调用方据此决定"拒编"还是"透传静态元数据"。
+        "dv": _dv_profile(v),
+        "mdm": _master_display(v),
+        "cll": _content_light(v),
     }
 
 

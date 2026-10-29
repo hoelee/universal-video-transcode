@@ -308,11 +308,17 @@ def ffmpeg_args(plan_):
     # 显式回写（没有标记的就写 `0`，否则 muxer 会自己挑一条标成 default）。
     # NB verify() 只做宽松断言，不因 disposition 差异判 FAIL —— 不同 FFmpeg 版本的 MP4
     # muxer 对默认轨/forced 的处理并不一致，拿它当硬门禁会造出永远修不好的失败。
-    for n, a in enumerate(p["audio"]):
-        args += ["-disposition:a:%d" % n, "default" if a.get("default") else "0"]
-    for n, s in enumerate(p["subtitles"]):
-        disp = [w for w, on in (("default", s.get("default")), ("forced", s.get("forced"))) if on]
-        args += ["-disposition:s:%d" % n, "+".join(disp) if disp else "0"]
+    # 顾问 Q-16（2026-10-30）：**只对 MP4 写** disposition。
+    # 不传 `-disposition` 时 Matroska muxer 会从输入流完整继承整条 disposition 位掩码
+    # （original / comment / hearing_impaired …），而这里只提取了 default / forced 两个布尔值 ——
+    # 一旦对 MKV 显式传 `-disposition:a:n default|0`，就会**用单一标志覆盖整条掩码**，
+    # 把源片自带的保障性标记抹掉，违背 MKV 保真模式"位等同继承"的承诺。
+    if p["container"] == "mp4":
+        for n, a in enumerate(p["audio"]):
+            args += ["-disposition:a:%d" % n, "default" if a.get("default") else "0"]
+        for n, s in enumerate(p["subtitles"]):
+            disp = [w for w, on in (("default", s.get("default")), ("forced", s.get("forced"))) if on]
+            args += ["-disposition:s:%d" % n, "+".join(disp) if disp else "0"]
     return args
 
 

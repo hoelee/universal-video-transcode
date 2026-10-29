@@ -1424,6 +1424,17 @@ def process(src, args, dest=None, origin=None):
             return "SKIP force-tier re-encode refused: already HEVC hvc1 (use --overwrite)", None
         log("   force-tier %s (bpp rule said %s)" % (forced, tier))
         tier = forced
+    elif (container == "mp4" and (info.get("vcodec") or "") == "hevc"
+          and (info.get("tag") or "") != "hvc1" and info.get("pix") in ("yuv420p",)
+          and not T.unusable_timeline(info, src)[0]):
+        # 顾问 Q-17（2026-10-30）：这一项唯一不达标的地方就是 codec_tag 是 `hev1` ——
+        # 那是旧版 copy 档漏写 `-tag:v hvc1` 留下的产物（实测量级：io 车道历史只跑过 3 个文件，
+        # 不值得为它在队列层新增一动作类型）。为改一个标签重编整片是拿几十分钟换五秒钟的活：
+        # 降到 copy 档就走 `-c:v copy -tag:v hvc1`，无损重封装后原子替换，SSIM 门禁也不需要
+        # （画面位等同），结构回读 + 全景解码仍然照跑。
+        log("   codec_tag is %r, everything else is fine -> in-place remux to hvc1 (no re-encode)"
+            % (info.get("tag") or ""))
+        tier = "copy"
     elif args.tier and args.tier != tier:
         return "SKIP classified %s (run wants %s)" % (tier, args.tier), None
     expect_vc = "hevc" if tier != "copy" else (info["vcodec"] or "h264")

@@ -142,10 +142,20 @@ Per item, in this order:
 4. **SSIM vs the source window >= target** (section 2).
 5. **Size assertion**, per the regime in section 1: hard `out <= src` where the source has
    headroom; runaway guard `out <= 1.25x src` where the pre-flight says it is already compressed.
-6. **Upload to a temp name, read the share copy back end-to-end, compare SHA-256 + byte count**,
-   then replace atomically. A duration probe is not enough: with `+faststart` the `moov` is written
-   first, so a truncated upload still reports the full duration.
-7. **Re-probe on the share** after the replace.
+6. **Upload to a temp name, then read it back with the Windows cache bypassed**
+   (`FILE_FLAG_NO_BUFFERING`) and compare SHA-256 + byte count. A duration probe is not enough:
+   with `+faststart` the `moov` is written first, so a truncated upload still reports the full
+   duration — and a *buffered* read can be answered from the Dokan/RaiDrive cache pool while the
+   server holds a fraction of the file.
+7. **Decode the last seconds of the uploaded copy** (`ffmpeg -v error -xerror -sseof -5 -i TMP
+   -map 0:v:0? -f null -`). This is the only check that forces ffmpeg to the physical tail; a
+   short file ends in `partial file` / `Invalid NAL unit size` instead of silence.
+8. **Two-phase commit, never `os.replace` over the original**: move whatever occupies the target
+   name into a same-volume quarantine `<dir>/.transcode_trash/<date>/` (an inode rename: 0 bytes
+   copied, reversible), publish the verified file, and roll the original straight back if the
+   publish or any post-install gate fails. The quarantine is collected after 72 h — and an entry
+   whose installed file is gone is never collected, because that is the last copy.
+9. **Re-probe on the share** after the publish.
 
 Cheap confidence check on a healthy file, one distinct value expected:
 
@@ -278,8 +288,10 @@ Measured audit of such a set (54 files converted at `-cq 27` + a fixed 256k audi
 * the encode reads the **original**, the tier is classified from the **original's** bpp, and the
   gates compare against the **original** - the converted file is never used as a reference;
 * `dst` stays the live path, so the output replaces the (bloated) converted file;
-* **the original is never modified or deleted** - `os.remove(src)` is suppressed whenever the
-  source came from the origin tree. Getting this backwards would destroy the only clean copy.
+* **the original is never modified or deleted** - the quarantine move is suppressed whenever the
+  source came from the origin tree (and so is `--keep-source`). Getting this backwards would
+  destroy the only clean copy. For a normal in-place install the source is *retired into the
+  quarantine*, not deleted: `purge_trash()` is the only thing that ever unlinks one, 72 h later.
 
 ## 9. CPU and GPU tiers in parallel
 

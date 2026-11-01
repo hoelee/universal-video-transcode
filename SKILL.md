@@ -176,12 +176,19 @@ from a small runner instead:
 2. encode locally, with the same mandatory flags (`-fps_mode cfr`, `-pix_fmt yuv420p`)
 3. run the structural gate **and** a full decode pass on the local output
 4. upload to `<name>.new.mp4` (never the final name)
-5. read the share copy back end-to-end and compare **SHA-256 + byte count** with the local file
-6. only then `os.replace()` it over the original, and re-probe the result on the share
+5. read the uploaded copy back with the **Windows cache bypassed** (`FILE_FLAG_NO_BUFFERING`) and
+   compare **SHA-256 + byte count** with the local file, then really **decode its last seconds**
+   (`-sseof -5 -f null -`)
+6. only then **two-phase-commit** it: move the original into the same-volume quarantine
+   `<dir>/.transcode_trash/<date>/` (an inode rename — never a delete), publish the verified file,
+   and roll the original back if the publish or any post-install gate fails
 
 Step 5 costs one extra network read (~1 h per 330 GiB) and is the only thing that actually
-proves the remote copy is complete — `getsize()` cannot, and neither can a duration probe:
-with `+faststart` the `moov` is written first, so a truncated file still reports full duration.
+proves the remote copy is complete — `getsize()` cannot, a duration probe cannot (with
+`+faststart` the `moov` is written first, so a truncated file still reports full duration), and a
+buffered read cannot either: Dokan/RaiDrive answer sampled windows from the local cache pool while
+the server holds a fraction of the file. Step 6 is what makes a failed install recoverable: the
+original is in the quarantine, not gone.
 Keep a JSONL ledger and a per-file skip test ("already HEVC hvc1") so a reboot resumes safely.
 A single instance only; the lock matters even more here because two runs would race on `dst`.
 

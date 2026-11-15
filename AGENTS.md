@@ -37,6 +37,14 @@ There are **no credentials** in this project, so there is no `SECRETS.md`.
 6. **Never write encode output straight to a network share.** Encode to local disk, verify,
    then copy the complete file across; a streaming `.part` write leaves a corrupt stub on any
    blip. If the destination is remote, keep the output local.
+7. **Never read one child PIPE while leaving the other undrained.** `subprocess.run(...,
+   capture_output=True, timeout=…)` (or sending the noisy fd to a file) is the default; a
+   `while p.stdout.read():` loop with `p.stderr` still holding a PIPE will deadlock the moment
+   the child fills that pipe — measured 2026-11-15: a corrupt Matroska emitted 219 KB of
+   container errors, ffmpeg blocked writing stderr, the gate sat 42 min at 2.1 s CPU and the
+   supervisor killed the item three times (see `STATE.md` bug 14). `p.wait(timeout=)` does
+   NOT save you: it is unreachable until that read loop ends. A loop that drains a child owes
+   itself a deadline.
 
 ## 3. Layout
 

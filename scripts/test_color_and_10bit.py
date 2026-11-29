@@ -99,6 +99,31 @@ try:
 except ValueError:
     check("unknown_hdr_trc_fails_closed", True)
 
+# Case F2 (external review 2 Q1): refuse only real HDR/SDR cross-contamination, at the PLANNER
+# (SKIP, like Dolby Vision), never a mixed SDR tuple - H.273 allows bt709 primaries with a bt470bg
+# transfer and PAL rips carry it all the time.
+check("hdr_on_pal_primaries_is_named",
+      "bt470bg" in LR.contradictory_color_tags({"color_trc": "smpte2084", "color_primaries": "bt470bg",
+                                               "color_space": "bt2020nc"}))
+check("hdr_with_rgb_matrix_is_named",
+      "RGB" in LR.contradictory_color_tags({"color_trc": "arib-std-b67", "color_primaries": "bt2020",
+                                            "color_space": "gbr"}))
+check("mixed_sdr_tuple_is_fine",
+      LR.contradictory_color_tags({"color_trc": "bt470bg", "color_primaries": "bt709",
+                                   "color_space": "bt470bg"}) == "")
+check("hdr_with_bt709_primaries_is_tolerated",
+      LR.contradictory_color_tags({"color_trc": "smpte2084", "color_primaries": "bt709",
+                                   "color_space": "bt2020nc"}) == "")
+_mixed, _mixed_vui, _ = LR.color_metadata_args(
+    {"pix": "yuv420p", "w": 1024, "h": 576, "color_primaries": "bt709",
+     "color_trc": "bt470bg", "color_space": "bt470bg"}, "x265")
+check("mixed_sdr_tuple_is_kept", _mixed[_mixed.index("-color_trc") + 1] == "gamma28")
+_mixed2, _, _ = LR.color_metadata_args(
+    {"pix": "yuv420p10le", "w": 3840, "h": 2160, "bits": 10, "color_primaries": "bt709",
+     "color_trc": "smpte2084", "color_space": "bt2020nc"}, "x265")
+check("hdr_with_bt709_primaries_keeps_the_tag",
+      _mixed2[_mixed2.index("-color_trc") + 1] == "smpte2084")
+
 # Case G: the whitelists must match THIS binary. An ffmpeg upgrade that renames a value
 # has to fail here, not on 22 production items.
 _help = subprocess.run([LR.FFMPEG, "-hide_banner", "-h", "full"], capture_output=True, text=True,

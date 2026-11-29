@@ -1631,6 +1631,35 @@ COLOR_VALID = {
 COLOR_EMPTY = frozenset(("", "unknown", "unspecified", "reserved", "n/a", "none"))
 
 
+SDR_ERA_PRIMARIES = ("bt470m", "bt470bg", "smpte170m", "smpte240m", "film")
+HDR_TRC = ("smpte2084", "arib-std-b67")
+
+
+def contradictory_color_tags(info) -> str:
+    """A one-line reason when the source's OWN tags fight each other, else "".
+
+    Not a naming problem like `bt470bg`, and not a mixed SDR tuple (bt709 primaries + a BT.470-BG
+    transfer is legal H.273 and common on PAL rips - those are copied verbatim). This is HDR/SDR
+    cross-contamination: PQ/HLG on PAL-era primaries, or an RGB matrix on YUV pixels. No player can
+    do anything sane with such a tuple, and copying it forward publishes a wrong master - the same
+    class of irreversible mistake as the Dolby Vision profile 5 refusal, so it is SKIP'd the same way
+    and handed back to the owner (external review 2 Q1).
+
+    `bt709` primaries with PQ is deliberately NOT refused: it is rampant lazy tagging, the picture is
+    still decodable, and refusing would throw away real HDR sources.
+    """
+    trc = str((info or {}).get("color_trc") or "").lower()
+    prim = str((info or {}).get("color_primaries") or "").lower()
+    space = str((info or {}).get("color_space") or "").lower()
+    if trc not in HDR_TRC:
+        return ""
+    if prim in SDR_ERA_PRIMARIES:
+        return "HDR transfer %r on %r primaries（源标签自相矛盾）" % (trc, prim)
+    if space == "gbr":
+        return "HDR transfer %r with a %r (RGB) matrix on YUV pixels" % (trc, space)
+    return ""
+
+
 def color_tag(kind, value, hdr=False):
     """One ffprobe colour field -> the spelling `-color_*` accepts, or "".
 
@@ -1952,6 +1981,11 @@ def process(src, args, dest=None, origin=None):
     if info.get("dv"):
         return ("SKIP unsupported: dolby vision (profile %s) - 需人工决定（建议保真 MKV 或保留原档）"
                 % info["dv"]), None
+    # 源标签自相矛盾（PQ/HLG + PAL 时代 primaries，或 RGB 矩阵）不是命名问题，是两套世界塞进一个元组：
+    # 照样编出去只会发布一个错的母版，且装好后源档即被删除 —— 与 DV profile 5 同类，交回业主。
+    bad_tags = contradictory_color_tags(info)
+    if bad_tags:
+        return ("SKIP unsupported: %s - 需人工决定（建议先重打标签再转）" % bad_tags), None
     plan = TR.plan(tjs, container=container, policy={
         "audio": "copy" if container == "mkv" else "aac",
         "downmix_51": bool(getattr(args, "audio_downmix", False)),

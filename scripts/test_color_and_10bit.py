@@ -102,12 +102,18 @@ except ValueError:
 # Case F2 (external review 2 Q1): refuse only real HDR/SDR cross-contamination, at the PLANNER
 # (SKIP, like Dolby Vision), never a mixed SDR tuple - H.273 allows bt709 primaries with a bt470bg
 # transfer and PAL rips carry it all the time.
-check("hdr_on_pal_primaries_is_named",
-      "bt470bg" in LR.contradictory_color_tags({"color_trc": "smpte2084", "color_primaries": "bt470bg",
-                                               "color_space": "bt2020nc"}))
+_palbad = LR.contradictory_color_tags({"color_trc": "smpte2084", "color_primaries": "bt470bg",
+                                      "color_space": "bt2020nc", "pix": "yuv420p10le"})
+check("hdr_on_pal_primaries_is_named", "SDR-era" in _palbad, _palbad)
+check("skip_reason_carries_the_whole_tuple",
+      all(k in _palbad for k in ("bt470bg", "smpte2084", "bt2020nc", "yuv420p10le")), _palbad)
 check("hdr_with_rgb_matrix_is_named",
       "RGB" in LR.contradictory_color_tags({"color_trc": "arib-std-b67", "color_primaries": "bt2020",
                                             "color_space": "gbr"}))
+# HLG gets exactly the same tolerance as PQ for lazy bt709 tagging (review 3 Q4).
+check("hlg_with_bt709_primaries_is_tolerated",
+      LR.contradictory_color_tags({"color_trc": "arib-std-b67", "color_primaries": "bt709",
+                                   "color_space": "bt2020nc"}) == "")
 check("mixed_sdr_tuple_is_fine",
       LR.contradictory_color_tags({"color_trc": "bt470bg", "color_primaries": "bt709",
                                    "color_space": "bt470bg"}) == "")
@@ -203,6 +209,27 @@ with tempfile.TemporaryDirectory(prefix="color_test_") as tmp:
     check("pal_roundtrip_primaries", pal_got.get("color_primaries") == "bt470bg",
           pal_got.get("color_primaries"))
     check("pal_roundtrip_matrix", pal_got.get("color_space") == "bt470bg", pal_got.get("color_space"))
+
+    # Case I (external review 3): the CONTAINER can carry tags the encoder never wrote into the
+    # bitstream. `trace_headers` decodes the SPS VUI itself, so this is the only assertion that
+    # proves the HEVC stream - not the mp4 `colr` box - says 5/5/5.
+    trace = subprocess.run([LR.FFMPEG, "-hide_banner", "-i", pal_out, "-c:v", "copy",
+                            "-bsf:v", "trace_headers", "-f", "null", "-"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    ttxt = (trace.stdout or "") + (trace.stderr or "")
+
+    def _vui(field):
+        for line in ttxt.splitlines():
+            if field in line:
+                return line.split("=")[-1].strip()
+        return ""
+
+    check("pal_bitstream_vui_primaries", _vui("colour_primaries") == "5", _vui("colour_primaries"))
+    check("pal_bitstream_vui_transfer", _vui("transfer_characteristics") == "5",
+          _vui("transfer_characteristics"))
+    check("pal_bitstream_vui_matrix", _vui("matrix_coefficients") == "5", _vui("matrix_coefficients"))
+    check("pal_bitstream_vui_limited_range", _vui("video_full_range_flag") == "0",
+          _vui("video_full_range_flag"))
 
 print("\n%d/%d checks passed" % (sum(checks.values()), len(checks)))
 sys.exit(0 if all(checks.values()) else 1)

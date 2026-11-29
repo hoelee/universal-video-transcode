@@ -1646,17 +1646,25 @@ def contradictory_color_tags(info) -> str:
     and handed back to the owner (external review 2 Q1).
 
     `bt709` primaries with PQ is deliberately NOT refused: it is rampant lazy tagging, the picture is
-    still decodable, and refusing would throw away real HDR sources.
+    still decodable, and refusing would throw away real HDR sources. HLG gets the same tolerance.
+
+    Read off the SOURCE probe, before the filtergraph: a contradiction this engine CREATES itself
+    must never be able to hide behind a SKIP, so any later stage that rewrites colour has to check
+    its own output separately (external review 3 Q4).
     """
     trc = str((info or {}).get("color_trc") or "").lower()
     prim = str((info or {}).get("color_primaries") or "").lower()
     space = str((info or {}).get("color_space") or "").lower()
     if trc not in HDR_TRC:
         return ""
+    # The whole tuple goes into the reason: a human has to be able to tell a genuinely broken master
+    # from an edge case worth supporting later (external review 3 Q4).
+    tuple_txt = "primaries=%r transfer=%r matrix=%r pix=%r" % (
+        prim, trc, space, str((info or {}).get("pix") or ""))
     if prim in SDR_ERA_PRIMARIES:
-        return "HDR transfer %r on %r primaries（源标签自相矛盾）" % (trc, prim)
+        return "HDR transfer on SDR-era primaries（源标签自相矛盾）: " + tuple_txt
     if space == "gbr":
-        return "HDR transfer %r with a %r (RGB) matrix on YUV pixels" % (trc, space)
+        return "HDR transfer with an RGB matrix on YUV pixels: " + tuple_txt
     return ""
 
 

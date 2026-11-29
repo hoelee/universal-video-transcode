@@ -1595,6 +1595,65 @@ def qsv_preset_value(name):
     return v
 
 
+# ---- colour tags: ffprobe spells them, this build has to *parse* them ---------
+# ffprobe PRINTS the alias table of the build (`bt470bg`, `bt470m`, `bt2020_10bit`…)
+# while `-color_trc` & co. only PARSE the canonical spellings. Handing the printed
+# string straight to the encoder kills the whole option dict before the first frame:
+#     [libx265] Error setting option color_trc to value bt470bg.
+#     Error applying encoder options: Invalid argument      (rc=-22, ~30 s per item)
+# Measured 2026-11-29: 22 items inside one hour, every one of them a PAL-era SD source
+# tagged transfer=5. `gamma28` IS H.273 value 5 (BT.470-6 System B/G) - the round trip
+# reads back as `bt470bg` in the output, so this is a rename, not a quality decision.
+# The sets are `ffmpeg -h full` on this build (2026-11-29, 7.x); the unit test
+# re-derives them from the binary, so an ffmpeg upgrade that renames a value fails the
+# test instead of 22 production items.
+COLOR_ALIASES = {
+    "trc": {"bt470m": "gamma22", "bt470bg": "gamma28", "bt1361": "bt1361e",
+            "log": "log100", "log_sqrt": "log316",
+            "iec61966_2_4": "iec61966-2-4", "iec61966_2_1": "iec61966-2-1",
+            "bt2020_10bit": "bt2020-10", "bt2020_12bit": "bt2020-12"},
+    "prim": {"smpte428_1": "smpte428"},
+    "matrix": {},
+}
+COLOR_VALID = {
+    "trc": frozenset((
+        "bt709", "gamma22", "gamma28", "smpte170m", "smpte240m", "linear", "log100",
+        "log316", "iec61966-2-4", "bt1361e", "iec61966-2-1", "bt2020-10", "bt2020-12",
+        "smpte2084", "smpte428", "smpte428_1", "arib-std-b67")),
+    "prim": frozenset((
+        "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m", "film", "bt2020",
+        "smpte428", "smpte428_1", "smpte431", "smpte432", "jedec-p22", "ebu3213")),
+    "matrix": frozenset((
+        "rgb", "bt709", "fcc", "bt470bg", "smpte170m", "smpte240m", "ycgco", "bt2020nc",
+        "bt2020_ncl", "bt2020c", "bt2020_cl", "smpte2085", "chroma-derived-nc",
+        "chroma-derived-c", "ictcp", "ipt-c2")),
+}
+COLOR_EMPTY = frozenset(("", "unknown", "unspecified", "reserved", "n/a", "none"))
+
+
+def color_tag(kind, value, hdr=False):
+    """One ffprobe colour field -> the spelling `-color_*` accepts, or "".
+
+    Raises for an HDR signal whose transfer cannot be normalised: an HDR master written
+    without `-color_trc` plays washed out and NO gate downstream can see it (the SSIM
+    window compares decoded pictures, which are unaffected). Fail closed there, fail
+    open on SDR - a dropped SDR tag costs a player guess, a dropped HDR one costs the
+    picture (external review 2026-11-29 Q2).
+    """
+    v = (value or "").strip().lower()
+    if v in COLOR_EMPTY:
+        return ""
+    v = COLOR_ALIASES[kind].get(v, v)
+    if v in COLOR_VALID[kind]:
+        return v
+    if kind == "trc" and hdr:
+        raise ValueError("unsupported HDR transfer characteristics %r on this ffmpeg build - "
+                         "refusing to write an untagged HDR master (source needs a re-tag)"
+                         % (value,))
+    log("   ! colour tag %s=%r is not an encoder option on this build - dropped" % (kind, value))
+    return ""
+
+
 def color_metadata_args(info, tier, container="mp4"):
     """Detect 10-bit and build accurate color space / VUI parameters for photography / master preservation."""
     pix = (info.get("pix") or "").lower()
@@ -1630,6 +1689,17 @@ def color_metadata_args(info, tier, container="mp4"):
         if w >= 1280 or h >= 720:
             c_range = "tv"
 
+    # ...then translate the SPELLING. ffprobe's names and this build's option names are
+    # two different tables (see COLOR_VALID above); the fallback runs first so an HD file
+    # still gets its Rec.709 tags instead of nothing.
+    hdr = bool(info.get("mdm") or info.get("cll") or info.get("dv")
+               or c_trc in ("smpte2084", "arib-std-b67"))
+    c_prim = color_tag("prim", c_prim, hdr)
+    c_trc = color_tag("trc", c_trc, hdr)
+    c_space = color_tag("matrix", c_space, hdr)
+    if c_range not in ("tv", "pc", "limited", "full"):
+        c_range = ""
+
     args = [
         "-profile:v", profile,
         "-pix_fmt", target_pix,
@@ -1641,16 +1711,16 @@ def color_metadata_args(info, tier, container="mp4"):
         args[4:4] = ["-tag:v", "hvc1"]
 
     vui_items = []
-    if c_prim and c_prim not in ("unknown", "unspecified", "reserved"):
+    if c_prim:
         args.extend(["-color_primaries", c_prim])
         vui_items.append("colorprim=%s" % c_prim)
-    if c_trc and c_trc not in ("unknown", "unspecified", "reserved"):
+    if c_trc:
         args.extend(["-color_trc", c_trc])
         vui_items.append("transfer=%s" % c_trc)
-    if c_space and c_space not in ("unknown", "unspecified", "reserved"):
+    if c_space:
         args.extend(["-colorspace", c_space])
         vui_items.append("colormatrix=%s" % c_space)
-    if c_range and c_range not in ("unknown", "unspecified"):
+    if c_range:
         args.extend(["-color_range", c_range])
         x265_range = "full" if c_range == "pc" else "limited"
         vui_items.append("range=%s" % x265_range)

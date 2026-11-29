@@ -34,7 +34,11 @@ check("8bit_hd_gets_yuv420p", "-pix_fmt" in args_8 and args_8[args_8.index("-pix
 check("8bit_hd_tags_rec709_primaries", "-color_primaries" in args_8 and args_8[args_8.index("-color_primaries") + 1] == "bt709")
 check("8bit_hd_tags_rec709_trc", "-color_trc" in args_8 and args_8[args_8.index("-color_trc") + 1] == "bt709")
 check("8bit_hd_tags_rec709_matrix", "-colorspace" in args_8 and args_8[args_8.index("-colorspace") + 1] == "bt709")
-check("8bit_hd_x265_vui_includes_colormatrix", "colormatrix=bt709" in vui_8)
+# Colour tags live ONLY in `-color_*`. Repeating them in `-x265-params` is how a master loses its
+# tags: x265's table says `bt470bg` where ffmpeg's CLI says `gamma28`, and the unknown value is
+# dropped with `Invalid value for transfer: ...` while the encode still exits 0 (measured 2026-11-29).
+check("8bit_hd_x265_vui_carries_no_colour_tags",
+      not any(k in vui_8 for k in ("colorprim=", "transfer=", "colormatrix=", "range=")), vui_8)
 check("8bit_hd_is_not_10bit", not is_10)
 
 # Case B: 10-bit source on libx265
@@ -51,12 +55,17 @@ check("10bit_nvenc_gets_main10", "-profile:v" in args_10_nv and args_10_nv[args_
 # Case D: HDR metadata passthrough
 hdr_info = {
     "pix": "yuv420p10le", "w": 3840, "h": 2160,
-    "color_primaries": "bt2020", "color_trc": "smpte2084", "color_space": "bt2020nc", "color_range": "tv"
+    "color_primaries": "bt2020", "color_trc": "smpte2084", "color_space": "bt2020nc", "color_range": "tv",
+    "mdm": "G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+    "cll": "1000,400",
 }
 args_hdr, vui_hdr, _ = LR.color_metadata_args(hdr_info, "x265")
 check("hdr_primaries_passed", "-color_primaries" in args_hdr and args_hdr[args_hdr.index("-color_primaries") + 1] == "bt2020")
 check("hdr_transfer_passed", "-color_trc" in args_hdr and args_hdr[args_hdr.index("-color_trc") + 1] == "smpte2084")
-check("hdr_colormatrix_in_x265_vui", "transfer=smpte2084" in vui_hdr and "colorprim=bt2020" in vui_hdr)
+check("hdr_no_colour_tags_in_x265_vui",
+      not any(k in vui_hdr for k in ("colorprim=", "transfer=", "colormatrix=")), vui_hdr)
+# ...but the static metadata has no `-color_*` equivalent, so it MUST still be there.
+check("hdr_master_display_still_in_x265_vui", "master-display=" in vui_hdr and "max-cll=" in vui_hdr, vui_hdr)
 
 # Case E: the PAL-era tag that killed 22 items in one hour (2026-11-29).
 # ffprobe prints `bt470bg` for transfer/primaries/matrix on a 576p SD source, and this
@@ -69,7 +78,8 @@ args_pal, vui_pal, _ = LR.color_metadata_args(pal, "x265")
 check("pal_trc_is_gamma28", args_pal[args_pal.index("-color_trc") + 1] == "gamma28")
 check("pal_primaries_kept", args_pal[args_pal.index("-color_primaries") + 1] == "bt470bg")
 check("pal_matrix_kept", args_pal[args_pal.index("-colorspace") + 1] == "bt470bg")
-check("pal_vui_uses_parsed_name", "transfer=gamma28" in vui_pal and "bt470bg" not in vui_pal.split("transfer=")[1].split(":")[0])
+check("pal_vui_is_empty", vui_pal == "", vui_pal)
+check("pal_cli_uses_parsed_name", args_pal[args_pal.index("-color_trc") + 1] == "gamma28")
 args_pal_nv, _, _ = LR.color_metadata_args(pal, "nvenc")
 check("pal_nvenc_trc_is_gamma28", args_pal_nv[args_pal_nv.index("-color_trc") + 1] == "gamma28")
 
@@ -141,6 +151,33 @@ with tempfile.TemporaryDirectory(prefix="color_test_") as tmp:
     check("out_probe_tag_is_hvc1", out_probe.get("tag") == "hvc1")
     check("out_probe_preserves_10bit", "10" in (out_probe.get("pix") or ""))
     check("out_probe_has_color_space", out_probe.get("color_space") in ("bt709", "unknown", ""))
+
+    # Case H (external review 2 Q5): a REAL libx265 encode of a PAL-tagged source. This is the check
+    # that matters, because the two tables are different and neither a string test nor a probe test
+    # catches a value that x265 drops on the floor: the encode still exits 0 with the tag missing.
+    pal_src = os.path.join(tmp, "pal_src.mp4").replace("\\", "/")
+    # The SOURCE itself has to carry transfer=5, and libx264 only writes it through its own param
+    # names (`transfer=bt470bg`) - `-color_trc gamma28` is silently dropped on the encode side too.
+    # That is the same two-table trap in the other direction, and it is why this fixture exists.
+    subprocess.run([LR.FFMPEG, "-y", "-v", "error", "-f", "lavfi",
+                    "-i", "testsrc2=duration=1:size=320x240:rate=10", "-c:v", "libx264", "-crf", "20",
+                    "-pix_fmt", "yuv420p",
+                    "-x264-params", "colorprim=bt470bg:transfer=bt470bg:colormatrix=bt470bg:range=tv",
+                    pal_src], check=True)
+    pal_info = T.probe(pal_src)
+    check("pal_src_really_reads_bt470bg", pal_info.get("color_trc") == "bt470bg", pal_info.get("color_trc"))
+    pal_out = os.path.join(tmp, "pal_out.mp4").replace("\\", "/")
+    pal_args = parser.parse_args(["--tier", "x265", "--crf", "30", "--pools", "2"])
+    pal_res, _ = LR.encode(pal_src, pal_out, pal_info, pal_args, "x265", 800_000)
+    pal_err = (getattr(pal_res, "stderr", "") or "")
+    check("pal_real_encode_succeeds", getattr(pal_res, "returncode", 1) == 0, pal_err[-200:])
+    check("pal_real_encode_has_no_dropped_param",
+          "invalid value for" not in pal_err.lower(), pal_err[-200:])
+    pal_got = T.probe(pal_out)
+    check("pal_roundtrip_transfer", pal_got.get("color_trc") == "bt470bg", pal_got.get("color_trc"))
+    check("pal_roundtrip_primaries", pal_got.get("color_primaries") == "bt470bg",
+          pal_got.get("color_primaries"))
+    check("pal_roundtrip_matrix", pal_got.get("color_space") == "bt470bg", pal_got.get("color_space"))
 
 print("\n%d/%d checks passed" % (sum(checks.values()), len(checks)))
 sys.exit(0 if all(checks.values()) else 1)

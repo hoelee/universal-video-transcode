@@ -1711,22 +1711,26 @@ def color_metadata_args(info, tier, container="mp4"):
         args[4:4] = ["-tag:v", "hvc1"]
 
     vui_items = []
+    # The four colour tags go through `-color_*` ONLY, never repeated inside `-x265-params`:
+    # x265's table spells them differently from ffmpeg's CLI table (`transfer=bt470bg` vs
+    # `-color_trc gamma28`), and a value x265 does not know is dropped with
+    #     [libx265] Invalid value for transfer: gamma28.
+    # while the encode still returns 0 - a silently untagged master. Measured 2026-11-29:
+    # `-x265-params ...transfer=gamma28` -> output `color_transfer=unknown`; the same file with
+    # only `-color_trc gamma28` -> output `bt470bg`. libx265 maps `avctx->color_*` into
+    # `x265_param->vui.*` itself, so there is nothing left to add here (external review 2 Q5).
     if c_prim:
         args.extend(["-color_primaries", c_prim])
-        vui_items.append("colorprim=%s" % c_prim)
     if c_trc:
         args.extend(["-color_trc", c_trc])
-        vui_items.append("transfer=%s" % c_trc)
     if c_space:
         args.extend(["-colorspace", c_space])
-        vui_items.append("colormatrix=%s" % c_space)
     if c_range:
         args.extend(["-color_range", c_range])
-        x265_range = "full" if c_range == "pc" else "limited"
-        vui_items.append("range=%s" % x265_range)
-    # HDR10 静态元数据（2026-10-30）：探针从 side_data_list 读到的母版亮度/色域原样交给 x265。
-    # 10-bit + PQ 只是"能放"，这两项才决定电视怎么做 tone mapping —— 缺了它观感会偏暗或高光溢出。
-    # 只在真的读到元数据时追加（SDR 源一条都不写，免得给编码器塞无意义的默认值）。
+    # HDR10 static metadata (2026-10-30): the probe's master luminance/gamut go to x265 verbatim.
+    # 10-bit + PQ only makes it PLAYABLE; these two decide how the TV tone-maps - without them the
+    # picture looks dark or the highlights clip. Only appended when actually read (an SDR source
+    # gets not one meaningless default).
     if info.get("mdm"):
         vui_items.append("master-display=%s" % info["mdm"])
     if info.get("cll"):
